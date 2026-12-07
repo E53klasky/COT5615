@@ -327,10 +327,10 @@ if __name__ == "__main__":
 
     # No train/test split or classification error is computed here.  The plot
     # shows only the behavior of the optimization algorithm.
-    plt.plot(range(len(objective_history)), objective_history, marker="o")
-    plt.xlabel("outer iteration")
-    plt.ylabel(r"$E_{LR}(w)$")
-    plt.title("Newton-CG with Armijo backtracking")
-    plt.tight_layout()
+    # plt.plot(range(len(objective_history)), objective_history, marker="o")
+    # plt.xlabel("outer iteration")
+    # plt.ylabel(r"$E_{LR}(w)$")
+    # plt.title("Newton-CG with Armijo backtracking")
+    # plt.tight_layout()
     # plt.savefig("Newton_CG_Algorithm_Binary_LR.pdf")
-    plt.show()
+    # plt.show()
