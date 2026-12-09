@@ -4,6 +4,8 @@ X includes a leading column of ones. The bias row of W is not penalized.
 No optimization or machine-learning library is used here.
 """
 
+import time
+
 import numpy as np
 
 
@@ -109,6 +111,7 @@ class SoftmaxNewtonCG:
         maximum_cg_iterations=100,
         cg_relative_tolerance=1e-3,
         gradient_relative_tolerance=1e-6,
+        verbose=False,
     ):
         shape = (self.X.shape[1], self.n_classes)
         W = (
@@ -124,6 +127,7 @@ class SoftmaxNewtonCG:
         history = []
         initial_gradient_norm = None
         total_cg_iterations = 0
+        started = time.perf_counter()
         for outer in range(maximum_outer_iterations + 1):
             value = self.objective(W)
             gradient, Z = self.gradient_and_probabilities(W)
@@ -134,8 +138,11 @@ class SoftmaxNewtonCG:
                     "objective": value,
                     "gradient_norm": norm,
                     "hvp_count": self.counts["hvp"],
+                    "elapsed_seconds": time.perf_counter() - started,
                 }
             )
+            if verbose:
+                print(f"outer={outer:2d}  E={value:.6e}  ||g||={norm:.3e}")
             if initial_gradient_norm is None:
                 initial_gradient_norm = max(1.0, norm)
             if norm <= gradient_relative_tolerance * initial_gradient_norm:

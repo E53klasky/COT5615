@@ -11,6 +11,8 @@ The first component of w is the bias because the first column of X is one.
 The bias is not regularized.
 """
 
+import time
+
 import numpy as np
 
 
@@ -162,6 +164,7 @@ class Newton_CG_Logistic_Regression:
         gradient,
         alpha_initial=1.0,
         alpha_minimum=1.0e-12,
+        verbose=True,
     ):
         """
         Find alpha such that
@@ -180,10 +183,11 @@ class Newton_CG_Logistic_Regression:
             armijo_bound = objective_at_w + self.armijo_c * alpha * slope
             armijo_margin = armijo_bound - trial_objective
 
-            print(
-                f"        trial alpha={alpha:.3e}  "
-                f"Armijo margin={armijo_margin:.3e}"
-            )
+            if verbose:
+                print(
+                    f"        trial alpha={alpha:.3e}  "
+                    f"Armijo margin={armijo_margin:.3e}"
+                )
 
             if armijo_margin >= 0.0:
                 return alpha, number_of_backtracks, True
@@ -201,29 +205,53 @@ def newton_cg_optimize(
     maximum_cg_iterations=100,
     cg_relative_tolerance=1.0e-3,
     gradient_relative_tolerance=1.0e-6,
+    verbose=True,
 ):
-    """Minimize the regularized logistic objective using Newton-CG."""
+    """Minimize the regularized logistic objective using Newton-CG.
+
+    Returns
+    -------
+    w : ndarray
+    info : dict
+        history rows contain outer, objective, gradient_norm, hvp_count,
+        elapsed_seconds; plus total_cg_iterations and counts.
+    """
     solver.counts = {"objective": 0, "gradient": 0, "hvp": 0}
     solver.total_cg_iterations = 0
     w = w_initial.copy()
-    objective_history = [solver.objective(w)]
+    history = []
+    started = time.perf_counter()
 
+    def record(outer, objective_value, gradient_norm):
+        history.append(
+            {
+                "outer": outer,
+                "objective": float(objective_value),
+                "gradient_norm": float(gradient_norm),
+                "hvp_count": solver.counts["hvp"],
+                "elapsed_seconds": time.perf_counter() - started,
+            }
+        )
+
+    objective_at_w = solver.objective(w)
     initial_gradient, _ = solver.gradient_and_curvature(w)
     initial_gradient_norm = np.linalg.norm(initial_gradient)
     gradient_scale = max(1.0, initial_gradient_norm)
+    record(0, objective_at_w, initial_gradient_norm)
 
-    print(
-        f"outer={0:2d}  E_LR={objective_history[-1]:.6e}  "
-        f"||g||={initial_gradient_norm:.3e}"
-    )
+    if verbose:
+        print(
+            f"outer={0:2d}  E_LR={objective_at_w:.6e}  "
+            f"||g||={initial_gradient_norm:.3e}"
+        )
 
     for outer_iteration in range(1, maximum_outer_iterations + 1):
-        objective_at_w = objective_history[-1]
         gradient, curvature = solver.gradient_and_curvature(w)
         gradient_norm = np.linalg.norm(gradient)
 
         if gradient_norm <= gradient_relative_tolerance * gradient_scale:
-            print("Outer stopping condition satisfied: the gradient is small.")
+            if verbose:
+                print("Outer stopping condition satisfied: the gradient is small.")
             break
 
         # The matrix in the Newton system is represented only by its action.
@@ -242,7 +270,8 @@ def newton_cg_optimize(
 
         # An inexact solve need not always provide a descent direction.
         if slope >= 0.0:
-            print("        CG direction was not a descent direction; using -g.")
+            if verbose:
+                print("        CG direction was not a descent direction; using -g.")
             newton_direction = -gradient
             slope = -(gradient @ gradient)
 
@@ -252,28 +281,36 @@ def newton_cg_optimize(
             objective_at_w,
             gradient,
             alpha_initial=1.0,
+            verbose=verbose,
         )
 
         if not line_search_succeeded:
-            print("Armijo line search failed. Optimization stopped.")
+            if verbose:
+                print("Armijo line search failed. Optimization stopped.")
             break
 
         # Danger, Will Robinson: this is the state update.
         w = w + alpha * newton_direction
-        new_objective = solver.objective(w)
-        objective_history.append(new_objective)
+        objective_at_w = solver.objective(w)
         new_gradient, _ = solver.gradient_and_curvature(w)
         new_gradient_norm = np.linalg.norm(new_gradient)
+        record(outer_iteration, objective_at_w, new_gradient_norm)
 
-        print(
-            f"outer={outer_iteration:2d}  "
-            f"E_LR={new_objective:.6e}  "
-            f"||g_new||={new_gradient_norm:.3e}  "
-            f"CG iters={cg_information['iterations']:2d}  "
-            f"CG residual={cg_information['residual_norm']:.3e}  "
-            f"gTd={slope:.3e}  "
-            f"alpha={alpha:.3e}  "
-            f"backtracks={backtracks}"
-        )
+        if verbose:
+            print(
+                f"outer={outer_iteration:2d}  "
+                f"E_LR={objective_at_w:.6e}  "
+                f"||g_new||={new_gradient_norm:.3e}  "
+                f"CG iters={cg_information['iterations']:2d}  "
+                f"CG residual={cg_information['residual_norm']:.3e}  "
+                f"gTd={slope:.3e}  "
+                f"alpha={alpha:.3e}  "
+                f"backtracks={backtracks}"
+            )
 
-    return w, objective_history
+    info = {
+        "history": history,
+        "total_cg_iterations": solver.total_cg_iterations,
+        "counts": solver.counts.copy(),
+    }
+    return w, info
