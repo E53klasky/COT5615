@@ -1,0 +1,187 @@
+import numpy as np
+
+
+class Newton_CG_Atan_Classifier:
+    """
+    Newton-CG for regularized binary classification with the arctan activation:
+
+        sigma_atan(u) = 1/2 + (1/pi) * arctan(u)
+        sigma_atan'(u) = 1 / (pi * (1 + u^2))
+
+    Uses the same outer/inner/Armijo interface expected by `newton_cg_optimize`.
+    The first component of w is the unregularized bias (X[:, 0] == 1).
+    """
+
+    def __init__(self, y, X, lam, armijo_c=0.1, backtrack_rho=0.5):
+        self.y = np.asarray(y, dtype=float)
+        self.X = np.asarray(X, dtype=float)
+        self.lam = float(lam)
+        self.armijo_c = float(armijo_c)
+        self.backtrack_rho = float(backtrack_rho)
+
+        self.N, self.D = self.X.shape
+        self.counts = {"objective": 0, "gradient": 0, "hvp": 0}
+        self.total_cg_iterations = 0
+
+        if self.y.shape != (self.N,):
+            raise ValueError("y must contain one label for each row of X")
+        if not (0.0 < self.armijo_c < 1.0):
+            raise ValueError("armijo_c must lie strictly between zero and one")
+        if not (0.0 < self.backtrack_rho < 1.0):
+            raise ValueError("backtrack_rho must lie strictly between zero and one")
+
+    @staticmethod
+    def activation(u):
+        """sigma_atan(u) = 1/2 + (1/pi) * arctan(u) in (0, 1)."""
+        return 0.5 + (1.0 / np.pi) * np.arctan(u)
+
+    @staticmethod
+    def activation_derivative(u):
+        """sigma_atan'(u) = 1 / (pi * (1 + u^2)) > 0."""
+        return 1.0 / (np.pi * (1.0 + u * u))
+
+    @staticmethod
+    def antiderivative(u):
+        """Antiderivative of sigma_atan(u), evaluated stably via log1p."""
+        return 0.5 * u + (1.0 / np.pi) * (u * np.arctan(u) - 0.5 * np.log1p(u * u))
+
+    @staticmethod
+    def without_bias(v):
+        """Return a copy whose bias component (index 0) is zero."""
+        v_regularized = v.copy()
+        v_regularized[0] = 0.0
+        return v_regularized
+
+    def objective(self, w):
+        """
+        L_sigma(w) = sum_n [-y_n (x_n^T w) + phi*(x_n^T w)]
+                     + (lambda / 2) * ||w_without_bias||^2.
+        """
+        self.counts["objective"] += 1
+        u = self.X @ w
+        data_term = np.sum(self.antiderivative(u) - self.y * u)
+
+        w_regularized = self.without_bias(w)
+        regularizer = 0.5 * self.lam * (w_regularized @ w_regularized)
+        return data_term + regularizer
+
+    def gradient_and_curvature(self, w):
+        """
+        Return gradient g = X^T (sigma_atan(Xw) - y) + lambda * Cw
+        and per-example curvature diagonal d = sigma_atan'(Xw).
+        """
+        self.counts["gradient"] += 1
+        u = self.X @ w
+        pred = self.activation(u)
+        curvature = self.activation_derivative(u)
+
+        w_regularized = self.without_bias(w)
+        gradient = self.X.T @ (pred - self.y) + self.lam * w_regularized
+        return gradient, curvature
+
+    def hessian_vector_product(self, v, curvature):
+        """Compute Hv = X^T (diag(curvature) Xv) + lambda * Cv without forming H."""
+        self.counts["hvp"] += 1
+        Xv = self.X @ v
+        Hv = self.X.T @ (curvature * Xv)
+
+        v_regularized = self.without_bias(v)
+        Hv += self.lam * v_regularized
+        return Hv
+
+    @staticmethod
+    def conjugate_gradient(A_mv, b, max_iterations, relative_tolerance=1.0e-3):
+        """Approximately solve Ax=b using hand-written conjugate gradient."""
+        x = np.zeros_like(b)
+        residual = b.copy()  # b - A @ 0
+        direction = residual.copy()
+
+        residual_squared = residual @ residual
+        initial_residual_norm = np.sqrt(residual_squared)
+
+        if initial_residual_norm == 0.0:
+            information = {
+                "iterations": 0,
+                "residual_norm": 0.0,
+                "converged": True,
+                "positive_curvature": True,
+            }
+            return x, information
+
+        converged = False
+        positive_curvature = True
+        iterations_used = 0
+
+        for iteration in range(1, max_iterations + 1):
+            A_direction = A_mv(direction)
+            directional_curvature = direction @ A_direction
+
+            # For a positive-definite matrix, this quantity must be positive.
+            if directional_curvature <= 0.0:
+                positive_curvature = False
+                break
+
+            alpha_cg = residual_squared / directional_curvature
+            x += alpha_cg * direction
+            residual -= alpha_cg * A_direction
+
+            new_residual_squared = residual @ residual
+            residual_norm = np.sqrt(new_residual_squared)
+            iterations_used = iteration
+
+            if residual_norm <= relative_tolerance * initial_residual_norm:
+                converged = True
+                residual_squared = new_residual_squared
+                break
+
+            beta_cg = new_residual_squared / residual_squared
+            direction = residual + beta_cg * direction
+            residual_squared = new_residual_squared
+
+        information = {
+            "iterations": iterations_used,
+            "residual_norm": np.sqrt(residual_squared),
+            "converged": converged,
+            "positive_curvature": positive_curvature,
+        }
+        return x, information
+
+    def armijo_backtracking(
+        self,
+        w,
+        direction,
+        objective_at_w,
+        gradient,
+        alpha_initial=1.0,
+        alpha_minimum=1.0e-12,
+        verbose=True,
+    ):
+        """
+        Find alpha such that
+            E(w + alpha*d) <= E(w) + c*alpha*g^T d.
+        """
+        slope = gradient @ direction
+        if slope >= 0.0:
+            raise ValueError("Armijo requires a descent direction: g^T d < 0")
+
+        alpha = alpha_initial
+        number_of_backtracks = 0
+
+        while alpha >= alpha_minimum:
+            trial_objective = self.objective(w + alpha * direction)
+            armijo_bound = objective_at_w + self.armijo_c * alpha * slope
+            armijo_margin = armijo_bound - trial_objective
+
+            if verbose:
+                print(
+                    f"        trial alpha={alpha:.3e}  "
+                    f"Armijo margin={armijo_margin:.3e}"
+                )
+
+            if armijo_margin >= 0.0:
+                return alpha, number_of_backtracks, True
+
+            alpha *= self.backtrack_rho
+            number_of_backtracks += 1
+
+        return 0.0, number_of_backtracks, False
