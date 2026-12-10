@@ -1,4 +1,4 @@
-"""Standard sigmoid / softmax Newton–CG experiments.
+"""Standard sigmoid / softmax (plus binary arctan) Newton–CG experiments.
 
 Outputs (from repository root):
   results/tables/summary.csv
@@ -27,6 +27,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "implementations"))
 from sigmoid import Newton_CG_Logistic_Regression, newton_cg_optimize
 from softmax import SoftmaxNewtonCG
+from arctan import Newton_CG_Atan_Classifier
 
 RESULTS = ROOT / "results"
 TABLES = RESULTS / "tables"
@@ -83,6 +84,15 @@ def fit_student(X_train, y_train, lam, binary, verbose=False):
         elapsed = time.perf_counter() - start
     return model, w, info, elapsed
 
+def fit_student_atan(X_train, y_train, lam, verbose=False):
+    model = Newton_CG_Atan_Classifier(y_train, X_train, lam)
+    start = time.perf_counter()
+    w, info = newton_cg_optimize(
+        model, np.zeros(X_train.shape[1]), verbose=verbose
+    )
+    elapsed = time.perf_counter() - start
+    return model, w, info, elapsed
+
 
 def student_metrics(model, w, X_test, y_test, binary):
     objective = model.objective(w)
@@ -98,6 +108,11 @@ def student_metrics(model, w, X_test, y_test, binary):
         exp_scores = np.exp(shifted)
         probabilities = exp_scores / exp_scores.sum(axis=1, keepdims=True)
     return objective, gradient_norm, float(log_loss(y_test, probabilities))
+
+def atan_metrics(model, w):
+    objective = float(model.objective(w))
+    gradient_norm = float(np.linalg.norm(model.gradient_and_curvature(w)[0]))
+    return objective, gradient_norm
 
 
 def fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver):
@@ -142,7 +157,7 @@ def median_time(times):
     return float(np.median(times))
 
 
-def save_plots(dataset, history, sklearn_markers):
+def save_plots(dataset, history, sklearn_markers, atan_history=None):
     """Write three PNGs under results/plots/."""
     PLOTS.mkdir(parents=True, exist_ok=True)
     outers = [row["outer"] for row in history]
@@ -160,6 +175,14 @@ def save_plots(dataset, history, sklearn_markers):
     for kind, xs, xlabel, filename in specs:
         fig, ax = plt.subplots(figsize=(7.0, 4.5))
         ax.plot(xs, objectives, marker="o", label="our team's Newton–CG")
+        if atan_history is not None:
+            atan_xs = {
+                "outer": [row["outer"] for row in atan_history],
+                "hvp": [row["hvp_count"] for row in atan_history],
+                "time": [row["elapsed_seconds"] for row in atan_history],
+            }[kind]
+            atan_objs = [row["objective"] for row in atan_history]
+            ax.plot(atan_xs, atan_objs, marker="d", linestyle="--", label="our team's Newton–CG (atan)")
         if kind == "time":
             for marker in sklearn_markers:
                 ax.scatter(
@@ -250,6 +273,47 @@ def run_experiment(lam=LAM, repeats=REPEATS):
             f"CG={student_row['total_cg_iterations']}, HVP={student_row['hvp_count']}"
         )
 
+        atan_history = None
+        if binary:
+            atan_model, atan_w, atan_info, _ = fit_student_atan(
+                X_train, y_train, lam, verbose=False
+            )
+            atan_obj, atan_grad_norm = atan_metrics(atan_model, atan_w)
+            atan_history = atan_info["history"]
+
+            atan_times = []
+            for _ in range(repeats):
+                _, _, _, elapsed = fit_student_atan(
+                    X_train, y_train, lam, verbose=False
+                )
+                atan_times.append(elapsed)
+            atan_median = median_time(atan_times)
+
+            atan_row = {
+                "dataset": name,
+                "method": "student_atan_newton_cg",
+                "n_features": X_train.shape[1] - 1,
+                "n_train": len(y_train),
+                "n_classes": len(classes),
+                "objective": atan_obj,
+                "gradient_norm": atan_grad_norm,
+                "test_log_loss": "",
+                "median_seconds": atan_median,
+                "all_seconds": ";".join(f"{t:.6f}" for t in atan_times),
+                "outer_iterations": atan_history[-1]["outer"],
+                "total_cg_iterations": atan_info["total_cg_iterations"],
+                "hvp_count": atan_info["counts"]["hvp"],
+                "objective_evals": atan_info["counts"]["objective"],
+                "gradient_evals": atan_info["counts"]["gradient"],
+            }
+            rows.append(atan_row)
+            print(
+                f"  student atan Newton-CG: objective={atan_obj:.6g}, "
+                f"|g|={atan_grad_norm:.3g}, "
+                f"median_s={atan_median:.4f}, outer={atan_row['outer_iterations']}, "
+                f"CG={atan_row['total_cg_iterations']}, HVP={atan_row['hvp_count']}"
+            )
+
         sklearn_markers = []
         for solver in ("sag", "newton-cg"):
             timed = []
@@ -292,7 +356,7 @@ def run_experiment(lam=LAM, repeats=REPEATS):
                 f"median_s={med:.4f}, iters={last['outer_iterations']}"
             )
 
-        plot_paths = save_plots(name, history, sklearn_markers)
+        plot_paths = save_plots(name, history, sklearn_markers, atan_history=atan_history)
         all_plot_paths.extend(plot_paths)
         for path in plot_paths:
             print(f"  wrote {path.relative_to(ROOT)}")
