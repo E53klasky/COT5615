@@ -55,3 +55,14 @@ class NewtonCGArctanRegression(Newton_CG_Logistic_Regression):
         gradient = self.X.T @ (probability - self.y)
         gradient += self.lam * self.without_bias(w)
         return gradient, curvature
+
+
+class Newton_CG_Atan_Classifier(NewtonCGArctanRegression):
+    """Compatibility interface for the arctan implementation merged from PR #3."""
+
+    activation = staticmethod(NewtonCGArctanRegression.probability)
+    antiderivative = staticmethod(NewtonCGArctanRegression.phi_star)
+
+    @staticmethod
+    def activation_derivative(u):
+        return (1.0 / np.hypot(1.0, u)) ** 2 / np.pi
