@@ -16,10 +16,14 @@ class NewtonCGArctanRegression(Newton_CG_Logistic_Regression):
         """u/2 + [u*atan(u) - log(1+u²)/2]/pi; phi_star(0)=0."""
         u = np.asarray(u, dtype=float)
         magnitude = np.abs(u)
-        return np.maximum(u, 0.0) - (
-            magnitude * np.arctan2(1.0, magnitude)
-            + np.log(np.hypot(1.0, magnitude))
-        ) / np.pi
+        return (
+            np.maximum(u, 0.0)
+            - (
+                magnitude * np.arctan2(1.0, magnitude)
+                + np.log(np.hypot(1.0, magnitude))
+            )
+            / np.pi
+        )
 
     @staticmethod
     def probabilities_and_complements(u):
@@ -40,8 +44,7 @@ class NewtonCGArctanRegression(Newton_CG_Logistic_Regression):
         # correctly classified observations with large |u|.
         magnitude = np.abs(u)
         tail = (
-            magnitude * np.arctan2(1.0, magnitude)
-            + np.log(np.hypot(1.0, magnitude))
+            magnitude * np.arctan2(1.0, magnitude) + np.log(np.hypot(1.0, magnitude))
         ) / np.pi
         data_loss = np.maximum((1.0 - 2.0 * self.y) * u, 0.0) - tail
         penalty = self.without_bias(w)

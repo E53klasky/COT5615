@@ -71,28 +71,23 @@ def main():
         rows.append(check_model(name, model, w, v))
         if name == "arctan":
             u = X @ w
-            phi_expected = u / 2 + (
-                u * np.arctan(u) - np.log1p(u * u) / 2
-            ) / np.pi
+            phi_expected = u / 2 + (u * np.arctan(u) - np.log1p(u * u) / 2) / np.pi
             assert model.phi_star(0.0) == 0.0
             assert np.allclose(model.phi_star(u), phi_expected)
             assert np.isclose(
                 model.objective(w),
-                np.sum(phi_expected - y * u)
-                + 0.35 * np.dot(w[1:], w[1:]),
+                np.sum(phi_expected - y * u) + 0.35 * np.dot(w[1:], w[1:]),
             )
             expected_probability = 0.5 + np.arctan(u) / np.pi
             expected_curvature = 1.0 / (np.pi * (1.0 + u * u))
             gradient, curvature = model.gradient_and_curvature(w)
             assert np.allclose(
-                gradient, X.T @ (expected_probability - y)
-                + 0.7 * model.without_bias(w)
+                gradient, X.T @ (expected_probability - y) + 0.7 * model.without_bias(w)
             )
             assert np.allclose(curvature, expected_curvature)
             assert np.allclose(
                 model.hessian_vector_product(v, curvature),
-                X.T @ (expected_curvature * (X @ v))
-                + 0.7 * model.without_bias(v),
+                X.T @ (expected_curvature * (X @ v)) + 0.7 * model.without_bias(v),
             )
             assert np.all(curvature > 0)
         zero = cls(y, X, 0)
