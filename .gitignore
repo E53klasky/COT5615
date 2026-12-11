@@ -3,7 +3,5 @@ __pycache__/
 .venv/
 spec.txt
 spec.pdf
-results/tables/
-results/plots/
 results/run_log.txt
 !results/README.md

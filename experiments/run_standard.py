@@ -19,7 +19,7 @@ import time
 import matplotlib.pyplot as plt
 import numpy as np
 from sklearn.linear_model import LogisticRegression
-from sklearn.metrics import log_loss
+from sklearn.metrics import accuracy_score, brier_score_loss, log_loss
 from sklearn.model_selection import train_test_split
 from sklearn.preprocessing import StandardScaler
 
@@ -68,13 +68,46 @@ def prepare(X, y):
     )
 
 
+def dataset_information():
+    """Save split counts, dimensions, and training-only scaling checks."""
+    TABLES.mkdir(parents=True, exist_ok=True)
+    rows = []
+    for name, X, y in load_datasets():
+        Xtr, Xte, ytr, yte = prepare(X, y)
+        # An independent fit on the training partition verifies the transform.
+        raw_train, raw_test, _, _ = train_test_split(
+            X, y, test_size=0.25, random_state=7, stratify=y
+        )
+        scaler = StandardScaler().fit(raw_train)
+        assert np.allclose(Xtr[:, 1:], scaler.transform(raw_train))
+        assert np.allclose(Xte[:, 1:], scaler.transform(raw_test))
+        for split, labels in (("train", ytr), ("test", yte)):
+            for cls, count in zip(*np.unique(labels, return_counts=True)):
+                rows.append(
+                    dict(
+                        dataset=name,
+                        split=split,
+                        sample_count=len(labels),
+                        class_label=int(cls),
+                        class_count=int(count),
+                        original_features=X.shape[1],
+                        augmented_features=Xtr.shape[1],
+                        scaling_fit="training_only",
+                    )
+                )
+    path = TABLES / "dataset_information.csv"
+    with path.open("w", newline="") as f:
+        writer = csv.DictWriter(f, fieldnames=list(rows[0]))
+        writer.writeheader()
+        writer.writerows(rows)
+    return path
+
+
 def fit_student(X_train, y_train, lam, binary, verbose=False):
     if binary:
         model = Newton_CG_Logistic_Regression(y_train, X_train, lam)
         start = time.perf_counter()
-        w, info = newton_cg_optimize(
-            model, np.zeros(X_train.shape[1]), verbose=verbose
-        )
+        w, info = newton_cg_optimize(model, np.zeros(X_train.shape[1]), verbose=verbose)
         elapsed = time.perf_counter() - start
     else:
         model = SoftmaxNewtonCG(X_train, y_train, len(np.unique(y_train)), lam)
@@ -90,14 +123,24 @@ def student_metrics(model, w, X_test, y_test, binary):
         gradient_norm = float(np.linalg.norm(model.gradient_and_curvature(w)[0]))
         probabilities = model.sigmoid(X_test @ w)
     else:
-        gradient_norm = float(
-            np.linalg.norm(model.gradient_and_probabilities(w)[0])
-        )
+        gradient_norm = float(np.linalg.norm(model.gradient_and_probabilities(w)[0]))
         scores = X_test @ w
         shifted = scores - scores.max(axis=1, keepdims=True)
         exp_scores = np.exp(shifted)
         probabilities = exp_scores / exp_scores.sum(axis=1, keepdims=True)
-    return objective, gradient_norm, float(log_loss(y_test, probabilities))
+    accuracy = float(
+        accuracy_score(
+            y_test, probabilities >= 0.5 if binary else probabilities.argmax(axis=1)
+        )
+    )
+    brier = float(brier_score_loss(y_test, probabilities)) if binary else ""
+    return (
+        objective,
+        gradient_norm,
+        float(log_loss(y_test, probabilities)),
+        accuracy,
+        brier,
+    )
 
 
 def fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver):
@@ -120,17 +163,20 @@ def fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver):
     else:
         bw = np.vstack((baseline.intercept_, baseline.coef_.T))
         objective = model.objective(bw)
-        gradient_norm = float(
-            np.linalg.norm(model.gradient_and_probabilities(bw)[0])
-        )
+        gradient_norm = float(np.linalg.norm(model.gradient_and_probabilities(bw)[0]))
 
+    pred = baseline.predict_proba(X_test[:, 1:])
     return {
         "method": f"sklearn_{solver}",
         "objective": objective,
         "gradient_norm": gradient_norm,
-        "test_log_loss": float(log_loss(y_test, baseline.predict_proba(X_test[:, 1:]))),
+        "test_log_loss": float(log_loss(y_test, pred)),
+        "test_accuracy": float(accuracy_score(y_test, baseline.predict(X_test[:, 1:]))),
+        "brier_score": float(brier_score_loss(y_test, pred[:, 1])) if binary else "",
         "seconds": elapsed,
-        "outer_iterations": int(baseline.n_iter_[0]),
+        "solver_iterations": int(baseline.n_iter_[0]),
+        "iteration_unit": "epochs" if solver == "sag" else "outer_newton_iterations",
+        "outer_iterations": "" if solver == "sag" else int(baseline.n_iter_[0]),
         "total_cg_iterations": "",
         "hvp_count": "",
         "objective_evals": "",
@@ -151,9 +197,24 @@ def save_plots(dataset, history, sklearn_markers):
     times = [row["elapsed_seconds"] for row in history]
 
     specs = [
-        ("outer", outers, "Outer Newton iteration", f"{dataset}_objective_vs_outer.png"),
-        ("hvp", hvps, "Cumulative Hessian–vector products", f"{dataset}_objective_vs_hvp.png"),
-        ("time", times, "Wall-clock time (seconds)", f"{dataset}_objective_vs_time.png"),
+        (
+            "outer",
+            outers,
+            "Outer Newton iteration",
+            f"{dataset}_objective_vs_outer.png",
+        ),
+        (
+            "hvp",
+            hvps,
+            "Cumulative Hessian–vector products",
+            f"{dataset}_objective_vs_hvp.png",
+        ),
+        (
+            "time",
+            times,
+            "Wall-clock time (seconds)",
+            f"{dataset}_objective_vs_time.png",
+        ),
     ]
 
     written = []
@@ -188,6 +249,7 @@ def save_plots(dataset, history, sklearn_markers):
 def run_experiment(lam=LAM, repeats=REPEATS):
     TABLES.mkdir(parents=True, exist_ok=True)
     PLOTS.mkdir(parents=True, exist_ok=True)
+    dataset_information()
 
     rows = []
     all_plot_paths = []
@@ -209,19 +271,15 @@ def run_experiment(lam=LAM, repeats=REPEATS):
         )
 
         # Canonical student run (for metrics + convergence history / plots).
-        model, w, info, _ = fit_student(
-            X_train, y_train, lam, binary, verbose=False
-        )
-        objective, gradient_norm, test_ll = student_metrics(
+        model, w, info, _ = fit_student(X_train, y_train, lam, binary, verbose=False)
+        objective, gradient_norm, test_ll, test_accuracy, brier = student_metrics(
             model, w, X_test, y_test, binary
         )
         history = info["history"]
 
         student_times = []
         for _ in range(repeats):
-            _, _, _, elapsed = fit_student(
-                X_train, y_train, lam, binary, verbose=False
-            )
+            _, _, _, elapsed = fit_student(X_train, y_train, lam, binary, verbose=False)
             student_times.append(elapsed)
         student_median = median_time(student_times)
 
@@ -234,13 +292,18 @@ def run_experiment(lam=LAM, repeats=REPEATS):
             "objective": objective,
             "gradient_norm": gradient_norm,
             "test_log_loss": test_ll,
+            "test_accuracy": test_accuracy,
+            "brier_score": brier,
             "median_seconds": student_median,
             "all_seconds": ";".join(f"{t:.6f}" for t in student_times),
             "outer_iterations": history[-1]["outer"],
+            "solver_iterations": history[-1]["outer"],
+            "iteration_unit": "outer_newton_iterations",
             "total_cg_iterations": info["total_cg_iterations"],
             "hvp_count": info["counts"]["hvp"],
             "objective_evals": info["counts"]["objective"],
             "gradient_evals": info["counts"]["gradient"],
+            "termination_reason": info["termination_reason"],
         }
         rows.append(student_row)
         print(
@@ -269,13 +332,18 @@ def run_experiment(lam=LAM, repeats=REPEATS):
                 "objective": last["objective"],
                 "gradient_norm": last["gradient_norm"],
                 "test_log_loss": last["test_log_loss"],
+                "test_accuracy": last["test_accuracy"],
+                "brier_score": last["brier_score"],
                 "median_seconds": med,
                 "all_seconds": ";".join(f"{t:.6f}" for t in timed),
                 "outer_iterations": last["outer_iterations"],
+                "solver_iterations": last["solver_iterations"],
+                "iteration_unit": last["iteration_unit"],
                 "total_cg_iterations": "",
                 "hvp_count": "",
                 "objective_evals": "",
                 "gradient_evals": "",
+                "termination_reason": "not_exposed_by_sklearn",
             }
             rows.append(row)
             sklearn_markers.append(
@@ -289,7 +357,7 @@ def run_experiment(lam=LAM, repeats=REPEATS):
                 f"  {last['method']}: objective={last['objective']:.6g}, "
                 f"|g|={last['gradient_norm']:.3g}, "
                 f"test log_loss={last['test_log_loss']:.6g}, "
-                f"median_s={med:.4f}, iters={last['outer_iterations']}"
+                f"median_s={med:.4f}, iters={last['solver_iterations']}"
             )
 
         plot_paths = save_plots(name, history, sklearn_markers)
@@ -307,13 +375,18 @@ def run_experiment(lam=LAM, repeats=REPEATS):
         "objective",
         "gradient_norm",
         "test_log_loss",
+        "test_accuracy",
+        "brier_score",
         "median_seconds",
         "all_seconds",
         "outer_iterations",
+        "solver_iterations",
+        "iteration_unit",
         "total_cg_iterations",
         "hvp_count",
         "objective_evals",
         "gradient_evals",
+        "termination_reason",
     ]
     summary_path = TABLES / "summary.csv"
     with summary_path.open("w", newline="", encoding="utf-8") as handle:

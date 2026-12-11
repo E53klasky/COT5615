@@ -30,6 +30,8 @@ class Newton_CG_Logistic_Regression:
 
         if self.y.shape != (self.N,):
             raise ValueError("y must contain one label for each row of X")
+        if not np.all((self.y == 0) | (self.y == 1)) or self.lam < 0:
+            raise ValueError("binary labels and nonnegative regularization required")
         if not (0.0 < self.armijo_c < 1.0):
             raise ValueError("armijo_c must lie strictly between zero and one")
         if not (0.0 < self.backtrack_rho < 1.0):
@@ -66,7 +68,7 @@ class Newton_CG_Logistic_Regression:
         """
         self.counts["objective"] += 1
         u = self.X @ w
-        data_term = np.sum(self.log_partition(u) - self.y * u)
+        data_term = np.sum(self.log_partition((1.0 - 2.0 * self.y) * u))
 
         w_regularized = self.without_bias(w)
         regularizer = 0.5 * self.lam * (w_regularized @ w_regularized)
@@ -127,8 +129,9 @@ class Newton_CG_Logistic_Regression:
             directional_curvature = direction @ A_direction
 
             # For a positive-definite matrix, this quantity must be positive.
-            if directional_curvature <= 0.0:
+            if not np.isfinite(directional_curvature) or directional_curvature <= 0.0:
                 positive_curvature = False
+                iterations_used = iteration
                 break
 
             alpha_cg = residual_squared / directional_curvature
@@ -172,7 +175,7 @@ class Newton_CG_Logistic_Regression:
           E(w + alpha*d) <= E(w) + c*alpha*g^T d.
         """
         slope = gradient @ direction
-        if slope >= 0.0:
+        if not np.isfinite(slope) or slope >= 0.0:
             raise ValueError("Armijo requires a descent direction: g^T d < 0")
 
         alpha = alpha_initial
@@ -238,6 +241,7 @@ def newton_cg_optimize(
     initial_gradient_norm = np.linalg.norm(initial_gradient)
     gradient_scale = max(1.0, initial_gradient_norm)
     record(0, objective_at_w, initial_gradient_norm)
+    termination_reason = "maximum_outer_iterations"
 
     if verbose:
         print(
@@ -250,6 +254,7 @@ def newton_cg_optimize(
         gradient_norm = np.linalg.norm(gradient)
 
         if gradient_norm <= gradient_relative_tolerance * gradient_scale:
+            termination_reason = "gradient_tolerance"
             if verbose:
                 print("Outer stopping condition satisfied: the gradient is small.")
             break
@@ -269,7 +274,7 @@ def newton_cg_optimize(
         slope = gradient @ newton_direction
 
         # An inexact solve need not always provide a descent direction.
-        if slope >= 0.0:
+        if not np.isfinite(slope) or slope >= 0.0:
             if verbose:
                 print("        CG direction was not a descent direction; using -g.")
             newton_direction = -gradient
@@ -285,6 +290,7 @@ def newton_cg_optimize(
         )
 
         if not line_search_succeeded:
+            termination_reason = "line_search_failed"
             if verbose:
                 print("Armijo line search failed. Optimization stopped.")
             break
@@ -295,6 +301,10 @@ def newton_cg_optimize(
         new_gradient, _ = solver.gradient_and_curvature(w)
         new_gradient_norm = np.linalg.norm(new_gradient)
         record(outer_iteration, objective_at_w, new_gradient_norm)
+
+        if new_gradient_norm <= gradient_relative_tolerance * gradient_scale:
+            termination_reason = "gradient_tolerance"
+            break
 
         if verbose:
             print(
@@ -312,5 +322,6 @@ def newton_cg_optimize(
         "history": history,
         "total_cg_iterations": solver.total_cg_iterations,
         "counts": solver.counts.copy(),
+        "termination_reason": termination_reason,
     }
     return w, info

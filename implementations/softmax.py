@@ -93,7 +93,7 @@ class SoftmaxNewtonCG:
             Hp = hvp(p)
             curvature = float(np.sum(p * Hp))
             if not np.isfinite(curvature) or curvature <= 0:
-                return x, iteration - 1, False
+                return x, iteration, False
             step = rr / curvature
             x += step * p
             r -= step * Hp
@@ -127,6 +127,7 @@ class SoftmaxNewtonCG:
         history = []
         initial_gradient_norm = None
         total_cg_iterations = 0
+        termination_reason = "maximum_outer_iterations"
         started = time.perf_counter()
         for outer in range(maximum_outer_iterations + 1):
             value = self.objective(W)
@@ -146,6 +147,7 @@ class SoftmaxNewtonCG:
             if initial_gradient_norm is None:
                 initial_gradient_norm = max(1.0, norm)
             if norm <= gradient_relative_tolerance * initial_gradient_norm:
+                termination_reason = "gradient_tolerance"
                 break
             if outer == maximum_outer_iterations:
                 break
@@ -169,9 +171,11 @@ class SoftmaxNewtonCG:
                     break
                 alpha *= self.backtrack_rho
             else:
+                termination_reason = "line_search_failed"
                 break
         return W, {
             "history": history,
             "total_cg_iterations": total_cg_iterations,
             "counts": self.counts.copy(),
+            "termination_reason": termination_reason,
         }
