@@ -15,6 +15,8 @@ from pathlib import Path
 import csv
 import sys
 import time
+from contextlib import nullcontext
+from sklearn_observer import Observer
 
 import matplotlib.pyplot as plt
 import numpy as np
@@ -143,7 +145,7 @@ def student_metrics(model, w, X_test, y_test, binary):
     )
 
 
-def fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver):
+def fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver, observe=False):
     baseline = LogisticRegression(
         C=1 / lam,
         solver=solver,
@@ -152,9 +154,34 @@ def fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver):
         tol=1e-7,
         random_state=7,
     )
-    start = time.perf_counter()
-    baseline.fit(X_train[:, 1:], y_train)
-    elapsed = time.perf_counter() - start
+    observer = Observer(solver) if observe else None
+    with observer.installed() if observe else nullcontext():
+        start = time.perf_counter()
+        baseline.fit(X_train[:, 1:], y_train)
+        elapsed = time.perf_counter() - start
+    history = []
+    if observer:
+        for snap in observer.snapshots:
+            if solver == 'sag':
+                weights = np.vstack((snap['intercept'], snap['coef']))
+                if binary:
+                    weights = weights[:, 0]
+            elif binary:
+                weights = np.r_[snap['coef'][-1], snap['coef'][:-1]]
+            else:
+                coefficients = snap['coef'].reshape((len(baseline.classes_), -1), order='F')
+                weights = np.vstack((coefficients[:, -1], coefficients[:, :-1].T))
+            objective = model.objective(weights)
+            gradient = (model.gradient_and_curvature(weights)[0] if binary
+                        else model.gradient_and_probabilities(weights)[0])
+            history.append(dict(outer=snap['iteration'], objective=objective,
+                gradient_norm=float(np.linalg.norm(gradient)),
+                hvp_count=snap['hvp_count'], cg_iterations=snap['cg_iterations'],
+                elapsed_seconds=snap['elapsed_seconds']))
+        assert history[-1]['outer'] == int(baseline.n_iter_[0])
+        if solver == 'newton-cg':
+            assert observer.cg_iterations == observer.hvp_count
+
 
     if binary:
         bw = np.r_[baseline.intercept_[0], baseline.coef_[0]]
@@ -177,11 +204,21 @@ def fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver):
         "solver_iterations": int(baseline.n_iter_[0]),
         "iteration_unit": "epochs" if solver == "sag" else "outer_newton_iterations",
         "outer_iterations": "" if solver == "sag" else int(baseline.n_iter_[0]),
-        "total_cg_iterations": "",
-        "hvp_count": "",
-        "objective_evals": "",
-        "gradient_evals": "",
+        "total_cg_iterations": observer.cg_iterations if observe and solver == 'newton-cg' else 'N/A',
+        "hvp_count": observer.hvp_count if observe and solver == 'newton-cg' else 'N/A',
+        "objective_evals": observer.objective_evals if observe and solver == 'newton-cg' else 'unavailable',
+        "gradient_evals": observer.gradient_evals if observe and solver == 'newton-cg' else 'unavailable',
+        "history": history,
+        "coefficients": np.r_[baseline.coef_.ravel(), baseline.intercept_],
     }
+
+
+def save_history(dataset, method, history):
+    path = TABLES / f'{dataset}_{method}_history.csv'
+    with path.open('w', newline='') as handle:
+        writer = csv.DictWriter(handle, fieldnames=list(history[0]))
+        writer.writeheader()
+        writer.writerows(history)
 
 
 def median_time(times):
@@ -221,18 +258,17 @@ def save_plots(dataset, history, sklearn_markers):
     for kind, xs, xlabel, filename in specs:
         fig, ax = plt.subplots(figsize=(7.0, 4.5))
         ax.plot(xs, objectives, marker="o", label="our team's Newton–CG")
-        if kind == "time":
-            for marker in sklearn_markers:
-                ax.scatter(
-                    [marker["median_seconds"]],
-                    [marker["objective"]],
-                    marker="s" if "sag" in marker["method"] else "^",
-                    s=70,
-                    label=(
-                        f"{marker['method']} "
-                        f"(median {marker['median_seconds']:.3f}s)"
-                    ),
-                )
+        for marker in sklearn_markers:
+            if kind == 'hvp' and marker['method'] == 'sklearn_sag':
+                continue
+            key = {'outer':'outer', 'hvp':'hvp_count', 'time':'elapsed_seconds'}[kind]
+            curve = marker['history']
+            ax.plot([r[key] for r in curve], [r['objective'] for r in curve],
+                    label=marker['method'])
+        if kind == 'outer':
+            xlabel = 'Newton outer iterations / SAG epochs'
+        if kind == 'time':
+            xlabel = 'Observed fit wall-clock seconds (includes observation overhead)'
         ax.set_xlabel(xlabel)
         ax.set_ylabel("Training objective")
         ax.set_title(f"{dataset}: objective convergence")
@@ -276,6 +312,7 @@ def run_experiment(lam=LAM, repeats=REPEATS):
             model, w, X_test, y_test, binary
         )
         history = info["history"]
+        save_history(name, "student_newton_cg", history)
 
         student_times = []
         for _ in range(repeats):
@@ -315,6 +352,8 @@ def run_experiment(lam=LAM, repeats=REPEATS):
 
         sklearn_markers = []
         for solver in ("sag", "newton-cg"):
+            observed = fit_sklearn(X_train, y_train, X_test, y_test, model, binary, lam, solver, observe=True)
+            save_history(name, observed['method'], observed['history'])
             timed = []
             last = None
             for _ in range(repeats):
@@ -322,6 +361,8 @@ def run_experiment(lam=LAM, repeats=REPEATS):
                     X_train, y_train, X_test, y_test, model, binary, lam, solver
                 )
                 timed.append(last["seconds"])
+            np.testing.assert_allclose(observed['coefficients'], last['coefficients'], rtol=1e-10, atol=1e-11)
+            assert observed['solver_iterations'] == last['solver_iterations']
             med = median_time(timed)
             row = {
                 "dataset": name,
@@ -339,10 +380,10 @@ def run_experiment(lam=LAM, repeats=REPEATS):
                 "outer_iterations": last["outer_iterations"],
                 "solver_iterations": last["solver_iterations"],
                 "iteration_unit": last["iteration_unit"],
-                "total_cg_iterations": "",
-                "hvp_count": "",
-                "objective_evals": "",
-                "gradient_evals": "",
+                "total_cg_iterations": observed['total_cg_iterations'],
+                "hvp_count": observed['hvp_count'],
+                "objective_evals": observed['objective_evals'],
+                "gradient_evals": observed['gradient_evals'],
                 "termination_reason": "not_exposed_by_sklearn",
             }
             rows.append(row)
@@ -351,6 +392,7 @@ def run_experiment(lam=LAM, repeats=REPEATS):
                     "method": last["method"],
                     "objective": last["objective"],
                     "median_seconds": med,
+                    "history": observed["history"],
                 }
             )
             print(

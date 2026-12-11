@@ -5,3 +5,5 @@ spec.txt
 spec.pdf
 results/run_log.txt
 !results/README.md
+
+.sklearn_observer/

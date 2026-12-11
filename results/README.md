@@ -17,7 +17,7 @@ python test/verify_numerics.py
 | `tables/<binary_dataset>_<activation>_calibration.csv` | Test calibration bins |
 | `plots/<dataset>_objective_vs_outer.png` | Student training objective vs outer Newton iteration |
 | `plots/<dataset>_objective_vs_hvp.png` | Student training objective vs cumulative HVP count |
-| `plots/<dataset>_objective_vs_time.png` | Student objective vs wall-clock; sklearn `sag` / `newton-cg` shown as final markers at their median times |
+| `plots/<dataset>_objective_vs_time.png` | Full solver histories vs observed-fit wall-clock time; observation overhead included |
 | `plots/<binary_dataset>_activation_gap_vs_{outer,hvp,time}.png` | Each objective's gap to its own final value |
 | `plots/<binary_dataset>_calibration.png` | Test-set probability calibration |
 
@@ -31,3 +31,8 @@ CG-abort, extreme-score, and counter checks run with:
 ```bash
 python test/final_audit.py
 ```
+
+Standard comparisons now include `<dataset>_<method>_history.csv` for all twelve
+fits. Newton-CG CG attempts and HVP calls are observed independently. SAG uses
+`N/A` for both; it appears only on iteration/epoch and time plots. See
+[INSTRUMENTATION.md](../experiments/INSTRUMENTATION.md) for measurement definitions.

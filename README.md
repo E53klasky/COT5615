@@ -63,8 +63,7 @@ python experiments/run_standard.py
 python experiments/run_arctan.py
 ```
 
-For comparable timing runs on Linux, set `OPENBLAS_NUM_THREADS=1` before
-these commands. Wall-clock measurements still depend on the machine.
+Wall-clock measurements depend on the machine and its normal thread configuration.
 
 This runs student Newton–CG plus scikit-learn `sag` and `newton-cg` on all four
 datasets. Timing uses **R = 5** repeats and reports the **median** wall-clock
@@ -88,7 +87,7 @@ Test log-loss is evaluated with the resulting probabilities only.
 - `results/plots/<dataset>_objective_vs_outer.png`
 - `results/plots/<dataset>_objective_vs_hvp.png`
 - `results/plots/<dataset>_objective_vs_time.png` — student curve; sklearn
-  finals marked at their median times
+  full observed scikit-learn histories (with observation overhead)
 - `results/plots/<binary_dataset>_activation_gap_vs_{outer,hvp,time}.png`
 - `results/plots/<binary_dataset>_calibration.png`
 
@@ -110,11 +109,12 @@ multinomial cross-entropy plus `||coef||²/(2 C n_train)`. Multiplying by
 `n_train` gives our summed loss plus `lambda ||coef||²/2` when `C=1/lambda`.
 With `fit_intercept=True`, both `sag` and `newton-cg` leave the intercept
 unpenalized. Our first augmented feature is that intercept. scikit-learn's
-`n_iter_` reports SAG passes/epochs or Newton-CG outer iterations. Its public
-`LogisticRegression` estimator does not expose convergence histories, CG
-iterations, HVP counts, objective/gradient evaluation counts, or termination
-reason. These CSV fields are blank or marked `not_exposed_by_sklearn`; the
-time plots place only final scikit-learn points.
+`n_iter_` reports SAG passes/epochs or Newton-CG outer iterations. The standard experiment now observes the actual private solver loops: Newton-CG
+records CG attempts and HVP calls, and SAG records each epoch from an observation-only
+build of the installed Cython source. See [instrumentation details](experiments/INSTRUMENTATION.md).
+SAG CG/HVP fields are `N/A`. Its objective/gradient evaluation counters and both
+sklearn solvers' precise termination reasons remain unavailable. Time curves use
+observed-run timestamps; runtime medians use five ordinary uninstrumented fits.
 
 The overview's nonstandard multiclass classifier needs an activation and loss
 definition from the instructor before implementation.
@@ -131,3 +131,19 @@ See [results/FINAL_AUDIT.md](results/FINAL_AUDIT.md) for the comparison against
 `COT5615_Logistic_Regression_Project.pdf`, updated results, exact stable arctan
 formula, and report correction notes. Run `python test/final_audit.py` for
 additional symmetry, gauge, counter, and safeguard verification.
+
+## Instrumented standard comparisons
+
+After installing requirements, activate the environment and run normally:
+
+```bash
+source .venv/bin/activate
+python3 test/test_sklearn_observer.py
+python3 experiments/run_standard.py
+```
+
+The first invocation builds the SAG epoch observer and requires a C compiler and
+Python development headers. Build artifacts are cached in `.sklearn_observer/`.
+There are no explicit BLAS thread restrictions. Each standard solver history is
+saved to `results/tables/<dataset>_<method>_history.csv`. The observed coefficients
+and iteration counts are checked against stock fits for every dataset and solver.

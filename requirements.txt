@@ -2,3 +2,8 @@ numpy==1.26.4
 scikit-learn==1.7.2
 pandas==2.3.3
 matplotlib==3.8.4
+
+# Build the observation-only SAG extension from scikit-learn source.
+Cython==3.0.12
+setuptools==59.6.0
+wheel==0.48.0
